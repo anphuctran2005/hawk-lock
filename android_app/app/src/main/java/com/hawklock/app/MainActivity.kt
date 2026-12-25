@@ -13,6 +13,9 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -172,13 +175,10 @@ private fun HawkLockScreen(
         }
     }
 
-    // Reset zoom & clear boxes whenever scanning stops.
+    // Smoothly reset zoom & clear boxes whenever scanning stops.
     LaunchedEffect(state.isScanning) {
         if (!state.isScanning) {
             val resetDecision = autoZoomController.reset()
-            if (resetDecision.shouldApplyZoom) {
-                boundCamera?.cameraControl?.setZoomRatio(resetDecision.targetZoomRatio)
-            }
             uiStateFlow.update {
                 it.copy(
                     detections = emptyList(),
@@ -308,12 +308,17 @@ private fun CameraPreviewWithAnalyzer(
     }
 
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
-    val currentZoom = uiStateFlow.collectAsStateWithLifecycle().value.zoomRatio
+    val targetZoom = uiStateFlow.collectAsStateWithLifecycle().value.zoomRatio
+    val animatedZoom by animateFloatAsState(
+        targetValue = targetZoom,
+        animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
+        label = "hawkLockSmoothZoom",
+    )
 
-    LaunchedEffect(currentZoom, cameraRef) {
+    LaunchedEffect(animatedZoom, cameraRef) {
         val cam = cameraRef ?: return@LaunchedEffect
         val maxHw = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 2.5f
-        val clamped = currentZoom.coerceIn(1.0f, minOf(2.5f, maxHw))
+        val clamped = animatedZoom.coerceIn(1.0f, minOf(2.5f, maxHw))
         cam.cameraControl.setZoomRatio(clamped)
     }
 
