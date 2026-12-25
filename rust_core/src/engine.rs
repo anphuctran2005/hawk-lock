@@ -1,0 +1,268 @@
+//! Thread-safe inference engine supporting ONNX Runtime (`ort`) and deterministic Mock Mode.
+
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+use ort::environment::Environment;
+use ort::session::Session;
+use ort::value::Tensor;
+
+use crate::postprocess::{decode_yolo_output, filter_and_nms, DEFAULT_NMS_IOU_THRESHOLD};
+use crate::preprocess::{preprocess_frame, LetterboxMeta, MODEL_INPUT_SIZE};
+use crate::Detection;
+
+/// Runtime mode of the detection engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineMode {
+    Onnx,
+    Mock,
+}
+
+struct OnnxRuntimeState {
+    _env: Environment,
+    session: Session,
+    input_names: Vec<String>,
+    model_path: String,
+}
+
+struct EngineState {
+    mode: EngineMode,
+    onnx: Option<OnnxRuntimeState>,
+}
+
+impl Default for EngineState {
+    fn default() -> Self {
+        Self {
+            mode: EngineMode::Mock,
+            onnx: None,
+        }
+    }
+}
+
+static ENGINE: OnceLock<Mutex<EngineState>> = OnceLock::new();
+
+fn engine_lock() -> &'static Mutex<EngineState> {
+    ENGINE.get_or_init(|| Mutex::new(EngineState::default()))
+}
+
+/// Returns whether the engine currently has a live ONNX session loaded.
+pub fn current_mode() -> EngineMode {
+    match engine_lock().lock() {
+        Ok(guard) => guard.mode,
+        Err(_) => EngineMode::Mock,
+    }
+}
+
+/// Loads an ONNX model from `model_path`.
+/// Never panics: missing files or incompatible models cleanly switch the engine to `EngineMode::Mock`.
+pub fn init_model(model_path: &str) -> bool {
+    let trimmed = model_path.trim();
+    if trimmed.is_empty() || !Path::new(trimmed).is_file() {
+        eprintln!(
+            "[hawk_lock_core] Model not found at '{}'; switching to deterministic Mock Mode.",
+            trimmed
+        );
+        set_mock_mode();
+        return false;
+    }
+
+    let env_result = ort::init().build();
+    let session_result = env_result.and_then(|env| {
+        let session = Session::builder(&env)?.commit_from_file(trimmed)?;
+        Ok((env, session))
+    });
+    match session_result {
+        Ok((env, session)) => {
+            let input_names: Vec<String> = session
+                .inputs()
+                .iter()
+                .map(|input| input.name().to_string())
+                .collect();
+
+            eprintln!(
+                "[hawk_lock_core] Loaded ONNX model '{}' (inputs={:?}, outputs={}).",
+                trimmed,
+                input_names,
+                session.outputs().len()
+            );
+
+            if let Ok(mut guard) = engine_lock().lock() {
+                guard.mode = EngineMode::Onnx;
+                guard.onnx = Some(OnnxRuntimeState {
+                    _env: env,
+                    session,
+                    input_names,
+                    model_path: trimmed.to_string(),
+                });
+                return true;
+            }
+            false
+        }
+        Err(err) => {
+            eprintln!(
+                "[hawk_lock_core] Failed to load ONNX model '{}': {}. Falling back to Mock Mode.",
+                trimmed, err
+            );
+            set_mock_mode();
+            false
+        }
+    }
+}
+
+fn set_mock_mode() {
+    if let Ok(mut guard) = engine_lock().lock() {
+        guard.mode = EngineMode::Mock;
+        guard.onnx = None;
+    }
+}
+
+/// Runs preprocessing + inference (or deterministic Mock Mode) + NMS post-processing.
+/// Never panics on invalid frame buffers, empty queries, or runtime errors.
+pub fn detect_frame(
+    frame_bytes: &[u8],
+    width: u32,
+    height: u32,
+    query: &str,
+    threshold: f32,
+) -> Vec<Detection> {
+    let clean_query = query.trim();
+    if clean_query.is_empty() {
+        return Vec::new();
+    }
+
+    let preprocessed = match preprocess_frame(frame_bytes, width, height, MODEL_INPUT_SIZE) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("[hawk_lock_core] Preprocessing skipped: {}", err);
+            return Vec::new();
+        }
+    };
+
+    let Ok(mut guard) = engine_lock().lock() else {
+        return Vec::new();
+    };
+
+    if guard.mode == EngineMode::Onnx {
+        if let Some(onnx_state) = guard.onnx.as_mut() {
+            match run_onnx_inference(
+                onnx_state,
+                preprocessed.tensor.as_slice().unwrap_or(&[]),
+                &preprocessed.meta,
+                clean_query,
+                threshold,
+            ) {
+                Ok(detections) => return detections,
+                Err(err) => {
+                    eprintln!(
+                        "[hawk_lock_core] ONNX inference error for '{}': {}. Returning empty.",
+                        onnx_state.model_path, err
+                    );
+                    return Vec::new();
+                }
+            }
+        }
+    }
+
+    run_mock_detection(frame_bytes, width, height, clean_query, threshold)
+}
+
+fn run_onnx_inference(
+    onnx_state: &mut OnnxRuntimeState,
+    tensor_slice: &[f32],
+    meta: &LetterboxMeta,
+    query: &str,
+    threshold: f32,
+) -> Result<Vec<Detection>, String> {
+    if onnx_state.input_names.len() != 1 {
+        return Err(format!(
+            "model expects {} inputs ({:?}); single-image ONNX inference requires 1 image input (multi-input YOLO-World text-embedding models need paired text encoder wiring)",
+            onnx_state.input_names.len(),
+            onnx_state.input_names
+        ));
+    }
+
+    let size = meta.input_size as usize;
+    let input_tensor = Tensor::from_array(([1usize, 3, size, size], tensor_slice.to_vec()))
+        .map_err(|e| format!("failed to construct input tensor: {e}"))?;
+
+    let input_name = onnx_state.input_names[0].clone();
+    let outputs = onnx_state
+        .session
+        .run(ort::inputs![input_name.as_str() => input_tensor])
+        .map_err(|e| format!("session.run failed: {e}"))?;
+
+    if outputs.len() == 0 {
+        return Ok(Vec::new());
+    }
+
+    let (shape, data) = outputs[0]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| format!("failed to extract f32 output tensor: {e}"))?;
+
+    let dims: Vec<usize> = shape.iter().map(|&d| d.max(0) as usize).collect();
+    Ok(decode_yolo_output(
+        data,
+        &dims,
+        meta,
+        query,
+        threshold,
+        DEFAULT_NMS_IOU_THRESHOLD,
+    ))
+}
+
+/// Deterministic mock detector used when no `.onnx` file is loaded.
+///
+/// Produces repeatable bounding boxes derived from FNV-1a hash of `(query, width, height, sampled_pixels)`
+/// so PC CLI tests and Android AutoZoom lock-on behavior can be verified predictably.
+pub fn run_mock_detection(
+    frame_bytes: &[u8],
+    width: u32,
+    height: u32,
+    query: &str,
+    threshold: f32,
+) -> Vec<Detection> {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let fnv_prime: u64 = 0x100000001b3;
+
+    let mut mix = |byte: u8| {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(fnv_prime);
+    };
+
+    for b in query.to_ascii_lowercase().as_bytes() {
+        mix(*b);
+    }
+    for b in width.to_le_bytes() {
+        mix(b);
+    }
+    for b in height.to_le_bytes() {
+        mix(b);
+    }
+
+    // Sample up to 64 evenly spaced bytes so box reacts subtly to image content
+    // while staying fast and deterministic.
+    if !frame_bytes.is_empty() {
+        let step = (frame_bytes.len() / 64).max(1);
+        for &b in frame_bytes.iter().step_by(step).take(64) {
+            mix(b);
+        }
+    }
+
+    // Map hash bits into normalized center/size and confidence score.
+    let cx = 0.25 + ((hash & 0xFF) as f32 / 255.0) * 0.50; // 0.25..0.75
+    let cy = 0.25 + (((hash >> 8) & 0xFF) as f32 / 255.0) * 0.50; // 0.25..0.75
+    let bw = 0.20 + (((hash >> 16) & 0xFF) as f32 / 255.0) * 0.24; // 0.20..0.44
+    let bh = 0.20 + (((hash >> 24) & 0xFF) as f32 / 255.0) * 0.24; // 0.20..0.44
+    let score = 0.58 + (((hash >> 32) & 0xFF) as f32 / 255.0) * 0.34; // 0.58..0.92
+
+    let primary = Detection {
+        label: query.to_string(),
+        score,
+        x1: (cx - bw * 0.5).clamp(0.02, 0.96),
+        y1: (cy - bh * 0.5).clamp(0.02, 0.96),
+        x2: (cx + bw * 0.5).clamp(0.04, 0.98),
+        y2: (cy + bh * 0.5).clamp(0.04, 0.98),
+    };
+
+    filter_and_nms(vec![primary], threshold, DEFAULT_NMS_IOU_THRESHOLD)
+}

@@ -12,6 +12,12 @@ crate-type = ["cdylib", "rlib"]
 name = "test_cli"
 path = "src/bin/test_cli.rs"
 
+[features]
+default = ["ort-download"]
+ort-download = ["ort/download-binaries", "ort/tls-native"]
+ort-dynamic = ["ort/load-dynamic"]
+
 [dependencies]
-# Step 2: ort, image, ndarray, clap
-# Step 3: uniffi (or minimal jni fallback)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+ndarray = "0.17"
+ort = { version = "2.0.0-rc.9", default-features = false, features = ["std"] }
