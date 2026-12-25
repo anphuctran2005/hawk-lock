@@ -46,20 +46,38 @@ pub fn query_matches_class(query: &str, class_name: &str) -> bool {
         return true;
     }
 
-    // Common everyday synonyms for COCO classes.
+    // Match multi-word OpenImagesV7 labels (e.g. "computer mouse", "mobile phone", "coffee cup")
+    // when the user's query contains the core noun token (e.g. "mouse", "phone", "cup").
+    let cls_tokens: Vec<&str> = cls
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 3)
+        .collect();
+    if cls_tokens.iter().any(|&ct| tokens.contains(&ct)) {
+        return true;
+    }
+
+    // Common everyday synonyms for COCO & OpenImagesV7 classes.
     let aliases: &[&str] = match cls.as_str() {
-        "person" => &["human", "man", "woman", "people", "guy", "girl", "child"],
-        "cup" => &["mug", "coffee", "tea"],
-        "cell phone" => &["phone", "smartphone", "mobile", "iphone"],
-        "couch" => &["sofa"],
-        "tv" => &["television", "monitor", "screen"],
-        "bicycle" => &["bike"],
-        "motorcycle" => &["motorbike", "scooter"],
-        "backpack" => &["bag", "rucksack"],
-        "handbag" => &["bag", "purse"],
-        "dining table" => &["table", "desk"],
-        "potted plant" => &["plant", "flower"],
-        "sports ball" => &["ball", "football", "soccer", "basketball"],
+        "person" | "man" | "woman" | "boy" | "girl" | "human face" => {
+            &["person", "human", "man", "woman", "people", "guy", "girl", "child"]
+        }
+        "cup" | "coffee cup" | "mug" => &["cup", "mug", "coffee", "tea"],
+        "cell phone" | "mobile phone" | "telephone" => &["phone", "smartphone", "mobile", "iphone"],
+        "computer mouse" | "mouse" => &["mouse"],
+        "computer keyboard" | "keyboard" => &["keyboard"],
+        "computer monitor" | "television" | "tv" => &["tv", "television", "monitor", "screen"],
+        "couch" | "sofa bed" => &["couch", "sofa"],
+        "bicycle" => &["bike", "bicycle"],
+        "motorcycle" => &["motorbike", "scooter", "motorcycle"],
+        "backpack" => &["bag", "rucksack", "backpack"],
+        "handbag" => &["bag", "purse", "handbag"],
+        "dining table" | "table" | "desk" => &["table", "desk"],
+        "potted plant" | "houseplant" => &["plant", "flower", "houseplant"],
+        "sports ball" | "ball" => &["ball", "football", "soccer", "basketball"],
+        "glasses" | "sunglasses" | "goggles" => &["glasses", "eyeglasses", "sunglasses"],
+        "footwear" | "shoe" | "boot" | "sandal" => &["shoe", "shoes", "sneaker", "sandal", "boot"],
+        "headphones" => &["headphone", "headphones", "earphone", "earbuds"],
+        "bottle" | "wine" | "drink" => &["bottle"],
         _ => &[],
     };
 
@@ -161,6 +179,28 @@ pub fn decode_yolo_output(
     score_threshold: f32,
     iou_threshold: f32,
 ) -> Vec<Detection> {
+    decode_yolo_output_with_labels(
+        data,
+        shape,
+        meta,
+        query_label,
+        None,
+        score_threshold,
+        iou_threshold,
+    )
+}
+
+/// Decodes YOLO output tensors using an optional dynamic label table (e.g. 600-class OpenImagesV7),
+/// falling back to the built-in 80-class COCO table when `custom_labels` is `None` and `C == 80`.
+pub fn decode_yolo_output_with_labels(
+    data: &[f32],
+    shape: &[usize],
+    meta: &LetterboxMeta,
+    query_label: &str,
+    custom_labels: Option<&[String]>,
+    score_threshold: f32,
+    iou_threshold: f32,
+) -> Vec<Detection> {
     if shape.len() != 3 || shape[0] != 1 {
         return Vec::new();
     }
@@ -201,7 +241,8 @@ pub fn decode_yolo_output(
     let mut candidates = Vec::new();
     let input_size = meta.input_size as f32;
     let num_classes = channels - 4;
-    let is_coco = num_classes == COCO_CLASSES.len();
+    let active_custom = custom_labels.filter(|list| list.len() == num_classes);
+    let is_coco = active_custom.is_none() && num_classes == COCO_CLASSES.len();
 
     for a in 0..num_anchors {
         let mut best_score = 0.0_f32;
@@ -218,7 +259,13 @@ pub fn decode_yolo_output(
             continue;
         }
 
-        let resolved_label = if is_coco {
+        let resolved_label = if let Some(labels) = active_custom {
+            let class_name = labels[best_class].as_str();
+            if !query_matches_class(query_label, class_name) {
+                continue;
+            }
+            class_name.to_string()
+        } else if is_coco {
             let class_name = COCO_CLASSES[best_class];
             if !query_matches_class(query_label, class_name) {
                 continue;
@@ -261,10 +308,6 @@ pub fn decode_yolo_output(
 }
 
 /// Decodes Stage 1 object proposals from a YOLO output tensor for Phase 2 CLIP verification.
-///
-/// If `query_label` references one or more COCO classes (e.g. `"person in white"` -> `"person"`),
-/// keeps proposals from those matching classes to maximize precision; otherwise keeps all
-/// high-confidence object proposals so CLIP can verify open-vocabulary descriptions.
 pub fn decode_yolo_proposals(
     data: &[f32],
     shape: &[usize],
@@ -273,20 +316,61 @@ pub fn decode_yolo_proposals(
     proposal_threshold: f32,
     iou_threshold: f32,
 ) -> Vec<Detection> {
-    let has_coco_hint = COCO_CLASSES
-        .iter()
-        .any(|&cls| query_matches_class(query_label, cls));
+    decode_yolo_proposals_with_labels(
+        data,
+        shape,
+        meta,
+        query_label,
+        None,
+        proposal_threshold,
+        iou_threshold,
+    )
+}
 
-    if has_coco_hint {
-        decode_yolo_output(
+/// Dynamic-label variant of [decode_yolo_proposals].
+///
+/// If `query_label` references one or more known detector classes, keeps proposals from those
+/// matching classes (and falls back to all proposals if none are detected so CLIP can still
+/// verify partially occluded or open-vocabulary objects).
+pub fn decode_yolo_proposals_with_labels(
+    data: &[f32],
+    shape: &[usize],
+    meta: &LetterboxMeta,
+    query_label: &str,
+    custom_labels: Option<&[String]>,
+    proposal_threshold: f32,
+    iou_threshold: f32,
+) -> Vec<Detection> {
+    let has_known_hint = if let Some(labels) = custom_labels {
+        labels.iter().any(|cls| query_matches_class(query_label, cls))
+    } else {
+        COCO_CLASSES
+            .iter()
+            .any(|&cls| query_matches_class(query_label, cls))
+    };
+
+    if has_known_hint {
+        let matched = decode_yolo_output_with_labels(
             data,
             shape,
             meta,
             query_label,
+            custom_labels,
             proposal_threshold,
             iou_threshold,
-        )
-    } else {
-        decode_yolo_output(data, shape, meta, "all", proposal_threshold, iou_threshold)
+        );
+        if !matched.is_empty() {
+            return matched;
+        }
     }
+
+    decode_yolo_output_with_labels(
+        data,
+        shape,
+        meta,
+        "all",
+        custom_labels,
+        proposal_threshold,
+        iou_threshold,
+    )
 }

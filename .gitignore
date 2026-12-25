@@ -16,8 +16,10 @@ models/*.ort
 models/*.bin
 models/*.pt
 models/clip_tokenizer.json
+models/oiv7_labels.txt
 android_app/app/src/main/assets/models/*.onnx
 android_app/app/src/main/assets/models/clip_tokenizer.json
+android_app/app/src/main/assets/models/oiv7_labels.txt
 
 # OS & editor files
 .DS_Store

@@ -13,9 +13,10 @@ use ort::session::Session;
 use ort::value::Tensor;
 
 use crate::postprocess::{
-    decode_yolo_output, decode_yolo_proposals, filter_and_nms, DEFAULT_NMS_IOU_THRESHOLD,
+    decode_yolo_output_with_labels, decode_yolo_proposals_with_labels, DEFAULT_NMS_IOU_THRESHOLD,
 };
 use crate::preprocess::{preprocess_frame, LetterboxMeta, MODEL_INPUT_SIZE};
+use crate::query_i18n::translate_query_to_english;
 use crate::tracker::BoxTracker;
 use crate::verifier::ClipVerifier;
 use crate::Detection;
@@ -33,6 +34,7 @@ struct OnnxRuntimeState {
     session: Session,
     input_names: Vec<String>,
     model_path: String,
+    custom_labels: Option<Vec<String>>,
     verifier: Option<ClipVerifier>,
 }
 
@@ -195,9 +197,9 @@ pub fn init_model(model_path: &str) -> bool {
                 session.outputs().len()
             );
 
-            let verifier = Path::new(trimmed)
-                .parent()
-                .and_then(|dir| ClipVerifier::try_load(&env, dir));
+            let parent_dir = Path::new(trimmed).parent();
+            let custom_labels = parent_dir.and_then(load_oiv7_labels);
+            let verifier = parent_dir.and_then(|dir| ClipVerifier::try_load(&env, dir));
             let mode = if verifier.is_some() {
                 EngineMode::OnnxWithClip
             } else {
@@ -211,6 +213,7 @@ pub fn init_model(model_path: &str) -> bool {
                     session,
                     input_names,
                     model_path: trimmed.to_string(),
+                    custom_labels,
                     verifier,
                 });
                 guard.last_init_error.clear();
@@ -333,32 +336,65 @@ fn run_onnx_inference(
 
     let dims: Vec<usize> = shape.iter().map(|&d| d.max(0) as usize).collect();
 
-    let q_lower = query.trim().to_ascii_lowercase();
+    let translated_query = translate_query_to_english(query);
+    let q_lower = translated_query.trim().to_ascii_lowercase();
     let bypass_clip = q_lower == "all" || q_lower == "*";
+    let labels_ref = onnx_state.custom_labels.as_deref();
 
     if !bypass_clip {
         if let Some(verifier) = onnx_state.verifier.as_mut() {
-            let proposal_floor = threshold.min(0.25);
-            let proposals = decode_yolo_proposals(
+            // Lower Stage 1 proposal floor (0.15) so partially occluded objects still reach CLIP verification.
+            let proposal_floor = threshold.min(0.15);
+            let proposals = decode_yolo_proposals_with_labels(
                 data,
                 &dims,
                 meta,
-                query,
+                &translated_query,
+                labels_ref,
                 proposal_floor,
                 DEFAULT_NMS_IOU_THRESHOLD,
             );
-            return verifier.verify_and_rerank(frame_bytes, width, height, query, proposals, threshold);
+            return verifier.verify_and_rerank(
+                frame_bytes,
+                width,
+                height,
+                &translated_query,
+                query,
+                proposals,
+                threshold,
+            );
         }
     }
 
-    Ok(decode_yolo_output(
+    Ok(decode_yolo_output_with_labels(
         data,
         &dims,
         meta,
-        query,
+        &translated_query,
+        labels_ref,
         threshold,
         DEFAULT_NMS_IOU_THRESHOLD,
     ))
+}
+
+fn load_oiv7_labels(dir: &Path) -> Option<Vec<String>> {
+    let path = dir.join("oiv7_labels.txt");
+    let content = std::fs::read_to_string(&path).ok()?;
+    let labels: Vec<String> = content
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if labels.is_empty() {
+        None
+    } else {
+        eprintln!(
+            "[hawk_lock_core] Loaded {} custom detector labels from '{}'.",
+            labels.len(),
+            path.display()
+        );
+        Some(labels)
+    }
 }
 
 /// Deterministic mock detector used when no `.onnx` file is loaded.
@@ -415,5 +451,5 @@ pub fn run_mock_detection(
         y2: (cy + bh * 0.5).clamp(0.04, 0.98),
     };
 
-    filter_and_nms(vec![primary], threshold, DEFAULT_NMS_IOU_THRESHOLD)
+    crate::postprocess::filter_and_nms(vec![primary], threshold, DEFAULT_NMS_IOU_THRESHOLD)
 }

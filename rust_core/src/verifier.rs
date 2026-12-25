@@ -27,7 +27,7 @@ pub const CLIP_CONTEXT_LENGTH: usize = 77;
 const CLIP_EOT_TOKEN_ID: i64 = 49407;
 
 /// Maximum number of Stage 1 proposals verified per frame to keep mobile latency bounded.
-const CLIP_MAX_PROPOSALS: usize = 4;
+const CLIP_MAX_PROPOSALS: usize = 5;
 
 /// Logit temperature scaling for contrastive `(pos_sim - neg_sim)` scoring.
 const CONTRASTIVE_LOGIT_SCALE: f32 = 20.0;
@@ -110,13 +110,15 @@ impl ClipVerifier {
         })
     }
 
-    /// Re-ranks and filters Stage 1 proposals using CLIP semantic similarity to `query`.
+    /// Re-ranks and filters Stage 1 proposals using CLIP semantic similarity to `english_query`,
+    /// preserving `display_label` (e.g. original Vietnamese text) on returned detections.
     pub fn verify_and_rerank(
         &mut self,
         frame_bytes: &[u8],
         width: u32,
         height: u32,
-        query: &str,
+        english_query: &str,
+        display_label: &str,
         mut proposals: Vec<Detection>,
         threshold: f32,
     ) -> Result<Vec<Detection>, String> {
@@ -124,7 +126,7 @@ impl ClipVerifier {
             return Ok(Vec::new());
         }
 
-        self.ensure_query_embeddings(query)?;
+        self.ensure_query_embeddings(english_query)?;
 
         proposals.sort_by(|a, b| {
             b.score
@@ -149,14 +151,14 @@ impl ClipVerifier {
                     prop.label, prop.score, pos_sim, neg_sim, clip_prob
                 );
             }
-            if clip_prob < 0.40 {
+            if clip_prob < 0.32 {
                 continue;
             }
 
-            let combined_score = (prop.score * 0.30 + clip_prob * 0.70).clamp(0.0, 1.0);
+            let combined_score = (prop.score * 0.25 + clip_prob * 0.75).clamp(0.0, 1.0);
             if combined_score >= threshold {
                 verified.push(Detection {
-                    label: query.to_string(),
+                    label: display_label.to_string(),
                     score: combined_score,
                     x1: prop.x1,
                     y1: prop.y1,

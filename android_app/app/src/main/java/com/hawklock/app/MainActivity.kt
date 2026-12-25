@@ -147,6 +147,8 @@ class MainActivity : ComponentActivity() {
     private fun resolveModelFiles(): File {
         val modelsDir = File(filesDir, "models").apply { mkdirs() }
         val assetNames = listOf(
+            "yolov8s_oiv7.onnx",
+            "oiv7_labels.txt",
             "yolov8n.onnx",
             "clip_image.onnx",
             "clip_text.onnx",
@@ -163,7 +165,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        return File(modelsDir, "yolov8n.onnx")
+        val oiv7 = File(modelsDir, "yolov8s_oiv7.onnx")
+        return if (oiv7.isFile && oiv7.length() > 0L) oiv7 else File(modelsDir, "yolov8n.onnx")
     }
 }
 
@@ -448,7 +451,7 @@ private fun ControlBar(
             OutlinedTextField(
                 value = state.query,
                 onValueChange = onQueryChange,
-                placeholder = { Text("Describe target (e.g. red mug, black cat)") },
+                placeholder = { Text("VD: chai nước, chuột đen, red cup") },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Color.White,

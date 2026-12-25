@@ -6,6 +6,7 @@
 pub mod engine;
 pub mod postprocess;
 pub mod preprocess;
+pub mod query_i18n;
 pub mod tracker;
 pub mod verifier;
 
@@ -262,5 +263,17 @@ mod tests {
         // Changing query immediately clears old tracks.
         let changed = tracker.update("cat", Vec::new(), 0.45);
         assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn vietnamese_query_translation_handles_accents_unaccented_and_colors() {
+        use crate::query_i18n::translate_query_to_english;
+
+        assert_eq!(translate_query_to_english("cái chai nước màu xanh dương"), "blue bottle");
+        assert_eq!(translate_query_to_english("chai nuoc trang"), "white bottle");
+        assert_eq!(translate_query_to_english("con mèo đen"), "black cat");
+        assert_eq!(translate_query_to_english("tai nghe trắng"), "white headphones");
+        assert_eq!(translate_query_to_english("tất cả"), "all");
+        assert_eq!(translate_query_to_english("red mug"), "red mug");
     }
 }
