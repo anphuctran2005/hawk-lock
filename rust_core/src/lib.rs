@@ -7,9 +7,11 @@ pub mod engine;
 pub mod postprocess;
 pub mod preprocess;
 
+uniffi::setup_scaffolding!();
+
 /// Normalized bounding-box detection returned across the Rust/Kotlin boundary.
 /// Coordinates are normalized to `0.0..=1.0` relative to the input frame.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Detection {
     pub label: String,
     pub score: f32,
@@ -21,12 +23,14 @@ pub struct Detection {
 
 /// Initializes the ONNX inference session from `model_path`.
 /// Returns `true` when an ONNX model is loaded, or `false` when running in mock fallback mode.
+#[uniffi::export]
 pub fn init_model(model_path: String) -> bool {
     engine::init_model(&model_path)
 }
 
 /// Runs object detection on raw RGB8 or RGBA8 frame bytes for a text `query`.
 /// Filters detections below `threshold` (`0.0..=1.0`).
+#[uniffi::export]
 pub fn detect_frame(
     frame_bytes: Vec<u8>,
     width: u32,

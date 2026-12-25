@@ -61,5 +61,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
     implementation("androidx.camera:camera-view:$cameraXVersion")
 
-    // Step 3: UniFFI runtime (net.java.dev.jna:jna:5.14.0@aar) if UniFFI is selected
+    // UniFFI Kotlin runtime + ONNX Runtime shared library for Android (`ort-dynamic`)
+    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }
