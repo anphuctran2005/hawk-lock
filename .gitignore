@@ -1,0 +1,22 @@
+# Rust build artifacts
+rust_core/target/
+**/*.rs.bk
+
+# Android / Gradle build artifacts
+android_app/.gradle/
+android_app/.idea/
+android_app/build/
+android_app/app/build/
+android_app/local.properties
+android_app/app/src/main/jniLibs/**/*.so
+
+# Large local ML models
+models/*.onnx
+models/*.ort
+models/*.bin
+models/*.pt
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log

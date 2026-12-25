@@ -1,0 +1,17 @@
+[package]
+name = "hawk_lock_core"
+version = "0.1.0"
+edition = "2021"
+description = "Offline open-vocabulary object detection core for HawkLock"
+
+[lib]
+name = "hawk_lock_core"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "test_cli"
+path = "src/bin/test_cli.rs"
+
+[dependencies]
+# Step 2: ort, image, ndarray, clap
+# Step 3: uniffi (or minimal jni fallback)
