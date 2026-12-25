@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.hawk_lock_core.initModel
 import uniffi.hawk_lock_core.isClipVerifierReady
+import uniffi.hawk_lock_core.lastInitError
 import uniffi.hawk_lock_core.resetTracker
 import java.io.File
 import java.util.concurrent.Executors
@@ -114,13 +115,14 @@ class MainActivity : ComponentActivity() {
             try {
                 val loaded = initModel(modelFile.absolutePath)
                 val clipReady = loaded && isClipVerifierReady()
+                val initErr = if (loaded) null else runCatching { lastInitError() }.getOrNull()?.takeIf { it.isNotBlank() }
                 uiState.update {
                     it.copy(
                         isInitializing = false,
                         nativeLibraryReady = true,
                         isModelLoaded = loaded,
                         isClipReady = clipReady,
-                        errorBanner = null,
+                        errorBanner = initErr,
                     )
                 }
             } catch (t: Throwable) {

@@ -719,6 +719,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -740,6 +742,8 @@ internal interface UniffiLib : Library {
     ): Byte
     fun uniffi_hawk_lock_core_fn_func_is_clip_verifier_ready(uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    fun uniffi_hawk_lock_core_fn_func_last_init_error(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_hawk_lock_core_fn_func_reset_tracker(uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun ffi_hawk_lock_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -860,6 +864,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_hawk_lock_core_checksum_func_is_clip_verifier_ready(
     ): Short
+    fun uniffi_hawk_lock_core_checksum_func_last_init_error(
+    ): Short
     fun uniffi_hawk_lock_core_checksum_func_reset_tracker(
     ): Short
     fun ffi_hawk_lock_core_uniffi_contract_version(
@@ -886,6 +892,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_hawk_lock_core_checksum_func_is_clip_verifier_ready() != 1249.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hawk_lock_core_checksum_func_last_init_error() != 31489.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_hawk_lock_core_checksum_func_reset_tracker() != 56572.toShort()) {
@@ -1194,6 +1203,18 @@ public object FfiConverterSequenceTypeDetection: FfiConverterRustBuffer<List<Det
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_hawk_lock_core_fn_func_is_clip_verifier_ready(
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Returns the last model initialization error reason (empty string if loaded cleanly).
+         */ fun `lastInitError`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_hawk_lock_core_fn_func_last_init_error(
         _status)
 }
     )

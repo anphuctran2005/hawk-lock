@@ -42,6 +42,12 @@ pub fn reset_tracker() {
     engine::reset_tracker();
 }
 
+/// Returns the last model initialization error reason (empty string if loaded cleanly).
+#[uniffi::export]
+pub fn last_init_error() -> String {
+    engine::last_init_error()
+}
+
 /// Runs object detection on raw RGB8 or RGBA8 frame bytes for a text `query`.
 /// Filters detections below `threshold` (`0.0..=1.0`).
 #[uniffi::export]

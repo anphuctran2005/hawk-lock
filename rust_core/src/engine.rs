@@ -1,9 +1,11 @@
 //! Thread-safe inference engine supporting ONNX Runtime (`ort`) and deterministic Mock Mode.
 
+#[cfg(feature = "ort-dynamic")]
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(feature = "ort-dynamic")]
 use ort::ep;
 use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
@@ -38,6 +40,7 @@ struct EngineState {
     mode: EngineMode,
     onnx: Option<OnnxRuntimeState>,
     tracker: BoxTracker,
+    last_init_error: String,
 }
 
 impl Default for EngineState {
@@ -46,6 +49,7 @@ impl Default for EngineState {
             mode: EngineMode::Mock,
             onnx: None,
             tracker: BoxTracker::default(),
+            last_init_error: String::new(),
         }
     }
 }
@@ -56,39 +60,85 @@ fn engine_lock() -> &'static Mutex<EngineState> {
     ENGINE.get_or_init(|| Mutex::new(EngineState::default()))
 }
 
-/// Builds an ONNX Runtime session configured with GraphOptimizationLevel::Level3,
-/// bounded intra-op threads, and XNNPACK -> CPU execution provider fallback.
+/// Builds an ONNX Runtime session using a 3-tier safe fallback chain:
+/// 1. Level3 + bounded threads + XNNPACK (Android `ort-dynamic` only)
+/// 2. Level3 + bounded threads (CPU)
+/// 3. Default `Session::builder(env)?.commit_from_file(model_path)`
+///
+/// Guarantees optional delegates like XNNPACK can never cause `init_model` to drop into Mock Mode.
 pub fn build_optimized_session(env: &Environment, model_path: &Path) -> Result<Session, String> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 4))
         .unwrap_or(4);
-    let nz_threads = NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN);
 
     #[cfg(feature = "ort-dynamic")]
-    let eps = [
-        ep::XNNPACK::default()
-            .with_intra_op_num_threads(nz_threads)
-            .build(),
-        ep::CPU::default().build(),
-    ];
+    {
+        let nz_threads = NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN);
+        let xnnpack_attempt: Result<Session, String> = (|| {
+            let mut b = Session::builder(env)
+                .map_err(|e| e.to_string())?
+                .with_optimization_level(GraphOptimizationLevel::Level3)
+                .map_err(|e| e.to_string())?
+                .with_intra_op_spinning(false)
+                .map_err(|e| e.to_string())?
+                .with_intra_threads(threads)
+                .map_err(|e| e.to_string())?
+                .with_execution_providers([
+                    ep::XNNPACK::default()
+                        .with_intra_op_num_threads(nz_threads)
+                        .build(),
+                    ep::CPU::default().build(),
+                ])
+                .map_err(|e| e.to_string())?;
+            b.commit_from_file(model_path).map_err(|e| e.to_string())
+        })();
 
-    #[cfg(not(feature = "ort-dynamic"))]
-    let eps = [ep::CPU::default().build()];
+        match xnnpack_attempt {
+            Ok(session) => return Ok(session),
+            Err(err) => {
+                eprintln!(
+                    "[hawk_lock_core] XNNPACK session init failed for '{}' ({}); retrying CPU Level3.",
+                    model_path.display(),
+                    err
+                );
+            }
+        }
+    }
 
-    let mut builder = Session::builder(env)
-        .map_err(|e| e.to_string())?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|e| e.to_string())?
-        .with_intra_op_spinning(false)
-        .map_err(|e| e.to_string())?
-        .with_intra_threads(threads)
-        .map_err(|e| e.to_string())?
-        .with_execution_providers(eps)
-        .map_err(|e| e.to_string())?;
+    let cpu_opt_attempt: Result<Session, String> = (|| {
+        let mut b = Session::builder(env)
+            .map_err(|e| e.to_string())?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| e.to_string())?
+            .with_intra_op_spinning(false)
+            .map_err(|e| e.to_string())?
+            .with_intra_threads(threads)
+            .map_err(|e| e.to_string())?;
+        b.commit_from_file(model_path).map_err(|e| e.to_string())
+    })();
 
-    builder
-        .commit_from_file(model_path)
-        .map_err(|e| e.to_string())
+    match cpu_opt_attempt {
+        Ok(session) => Ok(session),
+        Err(err) => {
+            eprintln!(
+                "[hawk_lock_core] Optimized CPU session init failed for '{}' ({}); retrying default session.",
+                model_path.display(),
+                err
+            );
+            Session::builder(env)
+                .map_err(|e| e.to_string())?
+                .commit_from_file(model_path)
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// Returns the last initialization error message (empty when model loaded cleanly).
+pub fn last_init_error() -> String {
+    match engine_lock().lock() {
+        Ok(guard) => guard.last_init_error.clone(),
+        Err(_) => "engine mutex poisoned".to_string(),
+    }
 }
 
 /// Clears all temporal tracks (call when stopping a scan or switching targets).
@@ -111,11 +161,9 @@ pub fn current_mode() -> EngineMode {
 pub fn init_model(model_path: &str) -> bool {
     let trimmed = model_path.trim();
     if trimmed.is_empty() || !Path::new(trimmed).is_file() {
-        eprintln!(
-            "[hawk_lock_core] Model not found at '{}'; switching to deterministic Mock Mode.",
-            trimmed
-        );
-        set_mock_mode();
+        let msg = format!("Model file not found at '{}'", trimmed);
+        eprintln!("[hawk_lock_core] {}; switching to deterministic Mock Mode.", msg);
+        set_mock_mode(msg);
         return false;
     }
 
@@ -165,25 +213,26 @@ pub fn init_model(model_path: &str) -> bool {
                     model_path: trimmed.to_string(),
                     verifier,
                 });
+                guard.last_init_error.clear();
                 return true;
             }
             false
         }
         Err(err) => {
-            eprintln!(
-                "[hawk_lock_core] Failed to load ONNX model '{}': {}. Falling back to Mock Mode.",
-                trimmed, err
-            );
-            set_mock_mode();
+            let msg = format!("Failed to load ONNX '{}': {}", trimmed, err);
+            eprintln!("[hawk_lock_core] {}. Falling back to Mock Mode.", msg);
+            set_mock_mode(msg);
             false
         }
     }
 }
 
-fn set_mock_mode() {
+fn set_mock_mode(reason: String) {
     if let Ok(mut guard) = engine_lock().lock() {
         guard.mode = EngineMode::Mock;
         guard.onnx = None;
+        guard.tracker.reset();
+        guard.last_init_error = reason;
     }
 }
 
@@ -213,8 +262,8 @@ pub fn detect_frame(
         return Vec::new();
     };
 
-    let raw_detections = if guard.mode == EngineMode::Onnx || guard.mode == EngineMode::OnnxWithClip {
-        if let Some(onnx_state) = guard.onnx.as_mut() {
+    if guard.mode == EngineMode::Onnx || guard.mode == EngineMode::OnnxWithClip {
+        let raw_detections = if let Some(onnx_state) = guard.onnx.as_mut() {
             match run_onnx_inference(
                 onnx_state,
                 frame_bytes,
@@ -235,15 +284,15 @@ pub fn detect_frame(
                 }
             }
         } else {
-            run_mock_detection(frame_bytes, width, height, clean_query, threshold)
-        }
-    } else {
-        run_mock_detection(frame_bytes, width, height, clean_query, threshold)
-    };
+            Vec::new()
+        };
 
-    guard
-        .tracker
-        .update(clean_query, raw_detections, threshold)
+        return guard
+            .tracker
+            .update(clean_query, raw_detections, threshold);
+    }
+
+    run_mock_detection(frame_bytes, width, height, clean_query, threshold)
 }
 
 fn run_onnx_inference(
