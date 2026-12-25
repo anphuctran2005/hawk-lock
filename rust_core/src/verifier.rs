@@ -27,7 +27,7 @@ pub const CLIP_CONTEXT_LENGTH: usize = 77;
 const CLIP_EOT_TOKEN_ID: i64 = 49407;
 
 /// Maximum number of Stage 1 proposals verified per frame to keep mobile latency bounded.
-const CLIP_MAX_PROPOSALS: usize = 5;
+const CLIP_MAX_PROPOSALS: usize = 3;
 
 /// Logit temperature scaling for contrastive `(pos_sim - neg_sim)` scoring.
 const CONTRASTIVE_LOGIT_SCALE: f32 = 20.0;
@@ -151,7 +151,7 @@ impl ClipVerifier {
                     prop.label, prop.score, pos_sim, neg_sim, clip_prob
                 );
             }
-            if clip_prob < 0.32 {
+            if clip_prob < 0.38 {
                 continue;
             }
 

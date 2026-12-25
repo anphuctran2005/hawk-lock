@@ -55,6 +55,7 @@ import com.hawklock.app.scanner.AutoZoomController
 import com.hawklock.app.scanner.HawkLockAnalyzer
 import com.hawklock.app.scanner.ScannerUiState
 import com.hawklock.app.ui.DetectionOverlay
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.hawk_lock_core.initModel
@@ -182,6 +183,30 @@ private fun HawkLockScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var debouncedQuery by remember { mutableStateOf("") }
+
+    // Debounce query edits (450 ms) so half-typed words ("b", "bàn ph") never trigger CLIP text runs.
+    LaunchedEffect(state.query) {
+        val trimmed = state.query.trim()
+        if (trimmed != debouncedQuery) {
+            uiStateFlow.update {
+                it.copy(
+                    detections = emptyList(),
+                    isLocked = false,
+                    lockedLabel = null,
+                )
+            }
+            if (state.nativeLibraryReady) {
+                runCatching { resetTracker() }
+            }
+            if (trimmed.isEmpty()) {
+                debouncedQuery = ""
+            } else {
+                delay(450L)
+                debouncedQuery = trimmed
+            }
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -220,6 +245,7 @@ private fun HawkLockScreen(
                 lifecycleOwner = lifecycleOwner,
                 analysisExecutor = analysisExecutor,
                 uiStateFlow = uiStateFlow,
+                debouncedQueryProvider = { debouncedQuery },
                 autoZoomController = autoZoomController,
                 onCameraBound = { camera -> boundCamera = camera },
             )
@@ -287,6 +313,7 @@ private fun CameraPreviewWithAnalyzer(
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
     analysisExecutor: java.util.concurrent.ExecutorService,
     uiStateFlow: MutableStateFlow<ScannerUiState>,
+    debouncedQueryProvider: () -> String,
     autoZoomController: AutoZoomController,
     onCameraBound: (Camera) -> Unit,
 ) {
@@ -300,24 +327,27 @@ private fun CameraPreviewWithAnalyzer(
     val analyzer = remember {
         HawkLockAnalyzer(
             isScanningProvider = { uiStateFlow.value.isScanning && uiStateFlow.value.nativeLibraryReady },
-            queryProvider = { uiStateFlow.value.query },
+            queryProvider = { debouncedQueryProvider() },
             thresholdProvider = { uiStateFlow.value.threshold },
             onResult = { result ->
                 val mainExecutor = ContextCompat.getMainExecutor(context)
                 mainExecutor.execute {
                     if (!uiStateFlow.value.isScanning) return@execute
+                    // Discard stale inference frames from a previous query while the user was typing.
+                    if (result.query != debouncedQueryProvider()) return@execute
                     val decision = autoZoomController.update(
                         detections = result.detections,
                         nowMs = result.timestampMs,
                     )
-                    uiStateFlow.update {
-                        it.copy(
+                    uiStateFlow.update { current ->
+                        current.copy(
                             detections = result.detections,
                             frameWidth = result.frameWidth,
                             frameHeight = result.frameHeight,
                             rotationDegrees = result.rotationDegrees,
                             isLocked = decision.isLocked,
-                            lockedLabel = decision.lockedDetection?.label,
+                            lockedLabel = decision.lockedDetection?.label
+                                ?: if (decision.isLocked) current.lockedLabel ?: result.query else null,
                             zoomRatio = decision.targetZoomRatio,
                             inferenceMs = result.inferenceMs,
                         )

@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Snapshot of detections and frame geometry emitted after each completed Rust inference pass.
  */
 data class FrameInferenceResult(
+    val query: String,
     val detections: List<Detection>,
     val frameWidth: Int,
     val frameHeight: Int,
@@ -70,6 +71,7 @@ class HawkLockAnalyzer(
 
             onResult(
                 FrameInferenceResult(
+                    query = query,
                     detections = detections,
                     frameWidth = width,
                     frameHeight = height,
