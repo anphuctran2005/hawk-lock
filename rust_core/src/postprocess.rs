@@ -6,6 +6,66 @@ use crate::Detection;
 /// Default IoU threshold for Non-Maximum Suppression.
 pub const DEFAULT_NMS_IOU_THRESHOLD: f32 = 0.45;
 
+/// Standard 80-class COCO label table matching Ultralytics YOLOv8/YOLO11 exports.
+pub const COCO_CLASSES: [&str; 80] = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog",
+    "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella",
+    "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball", "kite",
+    "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket", "bottle",
+    "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch", "potted plant",
+    "bed", "dining table", "toilet", "tv", "laptop", "mouse", "remote", "keyboard", "cell phone",
+    "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors",
+    "teddy bear", "hair drier", "toothbrush",
+];
+
+/// Matches a free-text user `query` (e.g. `"black cat"`, `"red mug"`, `"bus"`, `"all"`)
+/// against a COCO class label.
+pub fn query_matches_class(query: &str, class_name: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return false;
+    }
+    if q == "*" || q == "all" {
+        return true;
+    }
+
+    let cls = class_name.to_ascii_lowercase();
+    if q == cls {
+        return true;
+    }
+
+    // Whole-phrase or token match (e.g. "black cat" -> "cat", "school bus" -> "bus").
+    let tokens: Vec<&str> = q
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    if q.contains(&cls) || tokens.iter().any(|&t| t == cls) {
+        return true;
+    }
+
+    // Common everyday synonyms for COCO classes.
+    let aliases: &[&str] = match cls.as_str() {
+        "person" => &["human", "man", "woman", "people", "guy", "girl", "child"],
+        "cup" => &["mug", "coffee", "tea"],
+        "cell phone" => &["phone", "smartphone", "mobile", "iphone"],
+        "couch" => &["sofa"],
+        "tv" => &["television", "monitor", "screen"],
+        "bicycle" => &["bike"],
+        "motorcycle" => &["motorbike", "scooter"],
+        "backpack" => &["bag", "rucksack"],
+        "handbag" => &["bag", "purse"],
+        "dining table" => &["table", "desk"],
+        "potted plant" => &["plant", "flower"],
+        "sports ball" => &["ball", "football", "soccer", "basketball"],
+        _ => &[],
+    };
+
+    aliases.iter().any(|&alias| tokens.contains(&alias))
+}
+
 /// Computes Intersection-over-Union (IoU) for two normalized boxes `[x1, y1, x2, y2]`.
 pub fn compute_iou(a: &Detection, b: &Detection) -> f32 {
     let inter_x1 = a.x1.max(b.x1);
@@ -140,19 +200,33 @@ pub fn decode_yolo_output(
 
     let mut candidates = Vec::new();
     let input_size = meta.input_size as f32;
+    let num_classes = channels - 4;
+    let is_coco = num_classes == COCO_CLASSES.len();
 
     for a in 0..num_anchors {
         let mut best_score = 0.0_f32;
+        let mut best_class = 0usize;
         for c in 4..channels {
             let s = read_val(c, a);
             if s > best_score {
                 best_score = s;
+                best_class = c - 4;
             }
         }
 
         if best_score < score_threshold {
             continue;
         }
+
+        let resolved_label = if is_coco {
+            let class_name = COCO_CLASSES[best_class];
+            if !query_matches_class(query_label, class_name) {
+                continue;
+            }
+            class_name.to_string()
+        } else {
+            query_label.to_string()
+        };
 
         let mut cx = read_val(0, a);
         let mut cy = read_val(1, a);
@@ -174,7 +248,7 @@ pub fn decode_yolo_output(
 
         let [nx1, ny1, nx2, ny2] = meta.unletterbox_to_normalized(x1, y1, x2, y2);
         candidates.push(Detection {
-            label: query_label.to_string(),
+            label: resolved_label,
             score: best_score,
             x1: nx1,
             y1: ny1,

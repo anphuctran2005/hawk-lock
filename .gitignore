@@ -15,6 +15,7 @@ models/*.onnx
 models/*.ort
 models/*.bin
 models/*.pt
+android_app/app/src/main/assets/models/*.onnx
 
 # OS & editor files
 .DS_Store

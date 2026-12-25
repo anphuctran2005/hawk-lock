@@ -27,7 +27,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut image_path = None;
     let mut query = None;
-    let mut model_path = "models/yolo_world.onnx".to_string();
+    let mut model_path = "models/yolov8n.onnx".to_string();
     let mut threshold = 0.45_f32;
 
     let mut i = 0;

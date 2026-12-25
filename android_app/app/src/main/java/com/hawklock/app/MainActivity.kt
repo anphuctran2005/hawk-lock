@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun initializeRustCore() {
-        val modelFile = File(filesDir, "models/yolo_world.onnx")
+        val modelFile = resolveModelFile()
         try {
             val loaded = initModel(modelFile.absolutePath)
             uiState.update {
@@ -123,6 +123,27 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * Ensures the bundled ONNX model (if present in `assets/models/yolov8n.onnx`) is copied
+     * to app-private storage so Rust `ort` can load it via standard file path.
+     * Falls back cleanly to a non-existent path (triggering Mock Mode) if no asset is bundled.
+     */
+    private fun resolveModelFile(): File {
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val target = File(modelsDir, "yolov8n.onnx")
+        if (target.isFile && target.length() > 0L) {
+            return target
+        }
+        runCatching {
+            assets.open("models/yolov8n.onnx").use { input ->
+                target.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+        }
+        return target
     }
 }
 

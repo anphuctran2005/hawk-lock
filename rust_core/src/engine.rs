@@ -66,11 +66,22 @@ pub fn init_model(model_path: &str) -> bool {
         return false;
     }
 
-    let env_result = ort::init().build();
-    let session_result = env_result.and_then(|env| {
-        let session = Session::builder(&env)?.commit_from_file(trimmed)?;
+    let session_result: Result<(Environment, Session), String> = (|| {
+        #[cfg(feature = "ort-dynamic")]
+        let env = ort::init_from("libonnxruntime.so")
+            .map_err(|e| format!("failed to load libonnxruntime.so: {e}"))?
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        #[cfg(not(feature = "ort-dynamic"))]
+        let env = ort::init().build().map_err(|e| e.to_string())?;
+
+        let session = Session::builder(&env)
+            .map_err(|e| e.to_string())?
+            .commit_from_file(trimmed)
+            .map_err(|e| e.to_string())?;
         Ok((env, session))
-    });
+    })();
     match session_result {
         Ok((env, session)) => {
             let input_names: Vec<String> = session

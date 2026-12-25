@@ -149,4 +149,37 @@ mod tests {
         assert!((dets[0].x2 - 0.625).abs() < 1e-4);
         assert!((dets[0].y2 - 0.625).abs() < 1e-4);
     }
+
+    #[test]
+    fn decode_coco_80_class_filters_by_query_and_synonyms() {
+        use crate::postprocess::query_matches_class;
+
+        assert!(query_matches_class("black cat", "cat"));
+        assert!(query_matches_class("red mug", "cup"));
+        assert!(query_matches_class("all", "bus"));
+        assert!(!query_matches_class("black cat", "person"));
+
+        let pre = preprocess_frame(&vec![0u8; 640 * 640 * 3], 640, 640, 640).unwrap();
+        // Shape [1, 84, 2]: Anchor 0 = person (class 0, score 0.91), Anchor 1 = cat (class 15, score 0.82)
+        let mut data = vec![0.0_f32; 84 * 2];
+        // Anchor 0 coords
+        data[0 * 2 + 0] = 160.0;
+        data[1 * 2 + 0] = 160.0;
+        data[2 * 2 + 0] = 100.0;
+        data[3 * 2 + 0] = 200.0;
+        data[(4 + 0) * 2 + 0] = 0.91;
+        // Anchor 1 coords
+        data[0 * 2 + 1] = 480.0;
+        data[1 * 2 + 1] = 400.0;
+        data[2 * 2 + 1] = 120.0;
+        data[3 * 2 + 1] = 120.0;
+        data[(4 + 15) * 2 + 1] = 0.82;
+
+        let cat_only = decode_yolo_output(&data, &[1, 84, 2], &pre.meta, "black cat", 0.45, 0.45);
+        assert_eq!(cat_only.len(), 1);
+        assert_eq!(cat_only[0].label, "cat");
+
+        let all_dets = decode_yolo_output(&data, &[1, 84, 2], &pre.meta, "all", 0.45, 0.45);
+        assert_eq!(all_dets.len(), 2);
+    }
 }
