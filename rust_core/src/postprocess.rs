@@ -259,3 +259,34 @@ pub fn decode_yolo_output(
 
     filter_and_nms(candidates, score_threshold, iou_threshold)
 }
+
+/// Decodes Stage 1 object proposals from a YOLO output tensor for Phase 2 CLIP verification.
+///
+/// If `query_label` references one or more COCO classes (e.g. `"person in white"` -> `"person"`),
+/// keeps proposals from those matching classes to maximize precision; otherwise keeps all
+/// high-confidence object proposals so CLIP can verify open-vocabulary descriptions.
+pub fn decode_yolo_proposals(
+    data: &[f32],
+    shape: &[usize],
+    meta: &LetterboxMeta,
+    query_label: &str,
+    proposal_threshold: f32,
+    iou_threshold: f32,
+) -> Vec<Detection> {
+    let has_coco_hint = COCO_CLASSES
+        .iter()
+        .any(|&cls| query_matches_class(query_label, cls));
+
+    if has_coco_hint {
+        decode_yolo_output(
+            data,
+            shape,
+            meta,
+            query_label,
+            proposal_threshold,
+            iou_threshold,
+        )
+    } else {
+        decode_yolo_output(data, shape, meta, "all", proposal_threshold, iou_threshold)
+    }
+}

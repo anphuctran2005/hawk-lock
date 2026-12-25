@@ -7,13 +7,17 @@ use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::postprocess::{decode_yolo_output, filter_and_nms, DEFAULT_NMS_IOU_THRESHOLD};
+use crate::postprocess::{
+    decode_yolo_output, decode_yolo_proposals, filter_and_nms, DEFAULT_NMS_IOU_THRESHOLD,
+};
 use crate::preprocess::{preprocess_frame, LetterboxMeta, MODEL_INPUT_SIZE};
+use crate::verifier::ClipVerifier;
 use crate::Detection;
 
 /// Runtime mode of the detection engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineMode {
+    OnnxWithClip,
     Onnx,
     Mock,
 }
@@ -23,6 +27,7 @@ struct OnnxRuntimeState {
     session: Session,
     input_names: Vec<String>,
     model_path: String,
+    verifier: Option<ClipVerifier>,
 }
 
 struct EngineState {
@@ -97,13 +102,23 @@ pub fn init_model(model_path: &str) -> bool {
                 session.outputs().len()
             );
 
+            let verifier = Path::new(trimmed)
+                .parent()
+                .and_then(|dir| ClipVerifier::try_load(&env, dir));
+            let mode = if verifier.is_some() {
+                EngineMode::OnnxWithClip
+            } else {
+                EngineMode::Onnx
+            };
+
             if let Ok(mut guard) = engine_lock().lock() {
-                guard.mode = EngineMode::Onnx;
+                guard.mode = mode;
                 guard.onnx = Some(OnnxRuntimeState {
                     _env: env,
                     session,
                     input_names,
                     model_path: trimmed.to_string(),
+                    verifier,
                 });
                 return true;
             }
@@ -153,10 +168,13 @@ pub fn detect_frame(
         return Vec::new();
     };
 
-    if guard.mode == EngineMode::Onnx {
+    if guard.mode == EngineMode::Onnx || guard.mode == EngineMode::OnnxWithClip {
         if let Some(onnx_state) = guard.onnx.as_mut() {
             match run_onnx_inference(
                 onnx_state,
+                frame_bytes,
+                width,
+                height,
                 preprocessed.tensor.as_slice().unwrap_or(&[]),
                 &preprocessed.meta,
                 clean_query,
@@ -179,6 +197,9 @@ pub fn detect_frame(
 
 fn run_onnx_inference(
     onnx_state: &mut OnnxRuntimeState,
+    frame_bytes: &[u8],
+    width: u32,
+    height: u32,
     tensor_slice: &[f32],
     meta: &LetterboxMeta,
     query: &str,
@@ -211,6 +232,25 @@ fn run_onnx_inference(
         .map_err(|e| format!("failed to extract f32 output tensor: {e}"))?;
 
     let dims: Vec<usize> = shape.iter().map(|&d| d.max(0) as usize).collect();
+
+    let q_lower = query.trim().to_ascii_lowercase();
+    let bypass_clip = q_lower == "all" || q_lower == "*";
+
+    if !bypass_clip {
+        if let Some(verifier) = onnx_state.verifier.as_mut() {
+            let proposal_floor = threshold.min(0.25);
+            let proposals = decode_yolo_proposals(
+                data,
+                &dims,
+                meta,
+                query,
+                proposal_floor,
+                DEFAULT_NMS_IOU_THRESHOLD,
+            );
+            return verifier.verify_and_rerank(frame_bytes, width, height, query, proposals, threshold);
+        }
+    }
+
     Ok(decode_yolo_output(
         data,
         &dims,

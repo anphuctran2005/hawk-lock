@@ -103,6 +103,7 @@ fn main() {
 
     let model_loaded = init_model(cli.model_path.clone());
     let mode_str = match current_mode() {
+        EngineMode::OnnxWithClip => "ONNX+CLIP",
         EngineMode::Onnx => "ONNX",
         EngineMode::Mock => "MOCK",
     };

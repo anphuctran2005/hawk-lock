@@ -58,6 +58,7 @@ import com.hawklock.app.ui.DetectionOverlay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.hawk_lock_core.initModel
+import uniffi.hawk_lock_core.isClipVerifierReady
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -107,46 +108,59 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun initializeRustCore() {
-        val modelFile = resolveModelFile()
-        try {
-            val loaded = initModel(modelFile.absolutePath)
-            uiState.update {
-                it.copy(
-                    nativeLibraryReady = true,
-                    isModelLoaded = loaded,
-                    errorBanner = null,
-                )
-            }
-        } catch (t: Throwable) {
-            uiState.update {
-                it.copy(
-                    nativeLibraryReady = false,
-                    isModelLoaded = false,
-                    errorBanner = "Rust core unavailable: ${t.message ?: t::class.java.simpleName}",
-                )
+        analysisExecutor.execute {
+            val modelFile = resolveModelFiles()
+            try {
+                val loaded = initModel(modelFile.absolutePath)
+                val clipReady = loaded && isClipVerifierReady()
+                uiState.update {
+                    it.copy(
+                        isInitializing = false,
+                        nativeLibraryReady = true,
+                        isModelLoaded = loaded,
+                        isClipReady = clipReady,
+                        errorBanner = null,
+                    )
+                }
+            } catch (t: Throwable) {
+                uiState.update {
+                    it.copy(
+                        isInitializing = false,
+                        nativeLibraryReady = false,
+                        isModelLoaded = false,
+                        isClipReady = false,
+                        errorBanner = "Rust core unavailable: ${t.message ?: t::class.java.simpleName}",
+                    )
+                }
             }
         }
     }
 
     /**
-     * Ensures the bundled ONNX model (if present in `assets/models/yolov8n.onnx`) is copied
-     * to app-private storage so Rust `ort` can load it via standard file path.
-     * Falls back cleanly to a non-existent path (triggering Mock Mode) if no asset is bundled.
+     * Copies bundled Phase 1 (YOLOv8n) and Phase 2 (MobileCLIP2) model assets into
+     * app-private storage on first launch so Rust `ort` can load them by file path.
+     * Any missing optional asset is skipped safely without crashing.
      */
-    private fun resolveModelFile(): File {
+    private fun resolveModelFiles(): File {
         val modelsDir = File(filesDir, "models").apply { mkdirs() }
-        val target = File(modelsDir, "yolov8n.onnx")
-        if (target.isFile && target.length() > 0L) {
-            return target
-        }
-        runCatching {
-            assets.open("models/yolov8n.onnx").use { input ->
-                target.outputStream().use { output ->
-                    input.copyTo(output)
+        val assetNames = listOf(
+            "yolov8n.onnx",
+            "clip_image.onnx",
+            "clip_text.onnx",
+            "clip_tokenizer.json",
+        )
+        for (name in assetNames) {
+            val target = File(modelsDir, name)
+            if (target.isFile && target.length() > 0L) continue
+            runCatching {
+                assets.open("models/$name").use { input ->
+                    target.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
                 }
             }
         }
-        return target
+        return File(modelsDir, "yolov8n.onnx")
     }
 }
 
@@ -376,10 +390,14 @@ private fun StatusBanner(
             Color(0xCC991B1B) to "Camera permission denied — tap Grant Permission to scan"
         state.errorBanner != null ->
             Color(0xCC991B1B) to state.errorBanner
+        state.isInitializing ->
+            Color(0xCC334155) to "Loading AI models..."
         !state.isModelLoaded ->
             Color(0xCCB45309) to "No .onnx model found — Mock Mode active  |  Zoom %.2fx".format(state.zoomRatio)
         state.isLocked ->
             Color(0xCC166534) to "LOCKED: ${state.lockedLabel.orEmpty()}  |  Zoom %.2fx".format(state.zoomRatio)
+        state.isClipReady ->
+            Color(0xCC0F766E) to "ONNX + CLIP Ready  |  Zoom %.2fx".format(state.zoomRatio)
         else ->
             Color(0xCC1E293B) to "ONNX Ready  |  Zoom %.2fx".format(state.zoomRatio)
     }

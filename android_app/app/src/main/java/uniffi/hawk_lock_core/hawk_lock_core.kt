@@ -715,6 +715,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -733,6 +735,8 @@ internal interface UniffiLib : Library {
     fun uniffi_hawk_lock_core_fn_func_detect_frame(`frameBytes`: RustBuffer.ByValue,`width`: Int,`height`: Int,`query`: RustBuffer.ByValue,`threshold`: Float,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_hawk_lock_core_fn_func_init_model(`modelPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    fun uniffi_hawk_lock_core_fn_func_is_clip_verifier_ready(uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun ffi_hawk_lock_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -850,6 +854,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_hawk_lock_core_checksum_func_init_model(
     ): Short
+    fun uniffi_hawk_lock_core_checksum_func_is_clip_verifier_ready(
+    ): Short
     fun ffi_hawk_lock_core_uniffi_contract_version(
     ): Int
     
@@ -871,6 +877,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_hawk_lock_core_checksum_func_init_model() != 47890.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hawk_lock_core_checksum_func_is_clip_verifier_ready() != 1249.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1165,6 +1174,18 @@ public object FfiConverterSequenceTypeDetection: FfiConverterRustBuffer<List<Det
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_hawk_lock_core_fn_func_init_model(
         FfiConverterString.lower(`modelPath`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Returns `true` when Phase 2 MobileCLIP semantic verifier is active alongside the YOLO detector.
+         */ fun `isClipVerifierReady`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_hawk_lock_core_fn_func_is_clip_verifier_ready(
+        _status)
 }
     )
     }

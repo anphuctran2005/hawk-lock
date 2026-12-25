@@ -15,7 +15,9 @@ models/*.onnx
 models/*.ort
 models/*.bin
 models/*.pt
+models/clip_tokenizer.json
 android_app/app/src/main/assets/models/*.onnx
+android_app/app/src/main/assets/models/clip_tokenizer.json
 
 # OS & editor files
 .DS_Store

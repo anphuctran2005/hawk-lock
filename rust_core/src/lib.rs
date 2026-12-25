@@ -6,6 +6,7 @@
 pub mod engine;
 pub mod postprocess;
 pub mod preprocess;
+pub mod verifier;
 
 uniffi::setup_scaffolding!();
 
@@ -26,6 +27,12 @@ pub struct Detection {
 #[uniffi::export]
 pub fn init_model(model_path: String) -> bool {
     engine::init_model(&model_path)
+}
+
+/// Returns `true` when Phase 2 MobileCLIP semantic verifier is active alongside the YOLO detector.
+#[uniffi::export]
+pub fn is_clip_verifier_ready() -> bool {
+    engine::current_mode() == engine::EngineMode::OnnxWithClip
 }
 
 /// Runs object detection on raw RGB8 or RGBA8 frame bytes for a text `query`.
@@ -181,5 +188,30 @@ mod tests {
 
         let all_dets = decode_yolo_output(&data, &[1, 84, 2], &pre.meta, "all", 0.45, 0.45);
         assert_eq!(all_dets.len(), 2);
+    }
+
+    #[test]
+    fn clip_crop_and_contrastive_scoring_behave_as_expected() {
+        use crate::verifier::{contrastive_score, crop_and_preprocess, CLIP_IMAGE_SIZE};
+
+        // Positive cosine clearly above negative baseline should score > 0.70.
+        assert!(contrastive_score(0.32, 0.22) > 0.80);
+        // Unrelated query with very low raw cosine should be suppressed.
+        assert!(contrastive_score(0.08, 0.05) < 0.40);
+        // Negative higher than positive should score < 0.30.
+        assert!(contrastive_score(0.20, 0.28) < 0.30);
+
+        let rgba = vec![200u8; 64 * 48 * 4];
+        let det = Detection {
+            label: "cup".to_string(),
+            score: 0.85,
+            x1: 0.2,
+            y1: 0.2,
+            x2: 0.6,
+            y2: 0.7,
+        };
+        let nchw = crop_and_preprocess(&rgba, 64, 48, &det, CLIP_IMAGE_SIZE).expect("crop ok");
+        assert_eq!(nchw.len(), 3 * (CLIP_IMAGE_SIZE as usize) * (CLIP_IMAGE_SIZE as usize));
+        assert!(nchw.iter().all(|&v| (0.0..=1.0).contains(&v)));
     }
 }
