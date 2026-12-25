@@ -14,6 +14,7 @@ data class FrameInferenceResult(
     val frameWidth: Int,
     val frameHeight: Int,
     val rotationDegrees: Int,
+    val inferenceMs: Long,
     val timestampMs: Long,
 )
 
@@ -57,6 +58,7 @@ class HawkLockAnalyzer(
             val rotation = imageProxy.imageInfo.rotationDegrees
             val rgbaBytes = extractTightlyPackedRgba(imageProxy)
 
+            val startNs = System.nanoTime()
             val detections = detectFrame(
                 frameBytes = rgbaBytes,
                 width = width.toUInt(),
@@ -64,6 +66,7 @@ class HawkLockAnalyzer(
                 query = query,
                 threshold = thresholdProvider(),
             )
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 
             onResult(
                 FrameInferenceResult(
@@ -71,6 +74,7 @@ class HawkLockAnalyzer(
                     frameWidth = width,
                     frameHeight = height,
                     rotationDegrees = rotation,
+                    inferenceMs = elapsedMs,
                     timestampMs = System.currentTimeMillis(),
                 )
             )

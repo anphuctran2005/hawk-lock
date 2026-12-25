@@ -20,7 +20,7 @@ required-features = ["bindgen-cli"]
 [features]
 default = ["ort-download"]
 ort-download = ["ort/download-binaries", "ort/tls-native"]
-ort-dynamic = ["ort/load-dynamic"]
+ort-dynamic = ["ort/load-dynamic", "ort/xnnpack"]
 bindgen-cli = ["uniffi/cli"]
 
 [dependencies]

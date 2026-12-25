@@ -6,6 +6,7 @@
 pub mod engine;
 pub mod postprocess;
 pub mod preprocess;
+pub mod tracker;
 pub mod verifier;
 
 uniffi::setup_scaffolding!();
@@ -33,6 +34,12 @@ pub fn init_model(model_path: String) -> bool {
 #[uniffi::export]
 pub fn is_clip_verifier_ready() -> bool {
     engine::current_mode() == engine::EngineMode::OnnxWithClip
+}
+
+/// Clears all temporal tracking state (call when stopping a scan or changing target).
+#[uniffi::export]
+pub fn reset_tracker() {
+    engine::reset_tracker();
 }
 
 /// Runs object detection on raw RGB8 or RGBA8 frame bytes for a text `query`.
@@ -213,5 +220,41 @@ mod tests {
         let nchw = crop_and_preprocess(&rgba, 64, 48, &det, CLIP_IMAGE_SIZE).expect("crop ok");
         assert_eq!(nchw.len(), 3 * (CLIP_IMAGE_SIZE as usize) * (CLIP_IMAGE_SIZE as usize));
         assert!(nchw.iter().all(|&v| (0.0..=1.0).contains(&v)));
+    }
+
+    #[test]
+    fn tracker_smooths_jitter_coasts_brief_dropouts_and_resets_on_query_change() {
+        use crate::tracker::BoxTracker;
+
+        let mut tracker = BoxTracker::default();
+        let d1 = Detection {
+            label: "cup".to_string(),
+            score: 0.90,
+            x1: 0.20,
+            y1: 0.20,
+            x2: 0.40,
+            y2: 0.40,
+        };
+        let out1 = tracker.update("cup", vec![d1.clone()], 0.45);
+        assert_eq!(out1.len(), 1);
+
+        // Small jitter in frame 2 should be smoothed between d1 (0.20) and d2 (0.26).
+        let d2 = Detection {
+            x1: 0.26,
+            x2: 0.46,
+            ..d1.clone()
+        };
+        let out2 = tracker.update("cup", vec![d2], 0.45);
+        assert_eq!(out2.len(), 1);
+        assert!(out2[0].x1 > 0.20 && out2[0].x1 < 0.26);
+
+        // Brief 1-frame dropout should coast smoothly without flickering out.
+        let coast1 = tracker.update("cup", Vec::new(), 0.45);
+        assert_eq!(coast1.len(), 1);
+        assert!(coast1[0].score < out2[0].score);
+
+        // Changing query immediately clears old tracks.
+        let changed = tracker.update("cat", Vec::new(), 0.45);
+        assert!(changed.is_empty());
     }
 }

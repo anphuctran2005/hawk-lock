@@ -1,9 +1,12 @@
 //! Thread-safe inference engine supporting ONNX Runtime (`ort`) and deterministic Mock Mode.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+use ort::ep;
 use ort::environment::Environment;
+use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 
@@ -11,6 +14,7 @@ use crate::postprocess::{
     decode_yolo_output, decode_yolo_proposals, filter_and_nms, DEFAULT_NMS_IOU_THRESHOLD,
 };
 use crate::preprocess::{preprocess_frame, LetterboxMeta, MODEL_INPUT_SIZE};
+use crate::tracker::BoxTracker;
 use crate::verifier::ClipVerifier;
 use crate::Detection;
 
@@ -33,6 +37,7 @@ struct OnnxRuntimeState {
 struct EngineState {
     mode: EngineMode,
     onnx: Option<OnnxRuntimeState>,
+    tracker: BoxTracker,
 }
 
 impl Default for EngineState {
@@ -40,6 +45,7 @@ impl Default for EngineState {
         Self {
             mode: EngineMode::Mock,
             onnx: None,
+            tracker: BoxTracker::default(),
         }
     }
 }
@@ -48,6 +54,48 @@ static ENGINE: OnceLock<Mutex<EngineState>> = OnceLock::new();
 
 fn engine_lock() -> &'static Mutex<EngineState> {
     ENGINE.get_or_init(|| Mutex::new(EngineState::default()))
+}
+
+/// Builds an ONNX Runtime session configured with GraphOptimizationLevel::Level3,
+/// bounded intra-op threads, and XNNPACK -> CPU execution provider fallback.
+pub fn build_optimized_session(env: &Environment, model_path: &Path) -> Result<Session, String> {
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(4);
+    let nz_threads = NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN);
+
+    #[cfg(feature = "ort-dynamic")]
+    let eps = [
+        ep::XNNPACK::default()
+            .with_intra_op_num_threads(nz_threads)
+            .build(),
+        ep::CPU::default().build(),
+    ];
+
+    #[cfg(not(feature = "ort-dynamic"))]
+    let eps = [ep::CPU::default().build()];
+
+    let mut builder = Session::builder(env)
+        .map_err(|e| e.to_string())?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| e.to_string())?
+        .with_intra_op_spinning(false)
+        .map_err(|e| e.to_string())?
+        .with_intra_threads(threads)
+        .map_err(|e| e.to_string())?
+        .with_execution_providers(eps)
+        .map_err(|e| e.to_string())?;
+
+    builder
+        .commit_from_file(model_path)
+        .map_err(|e| e.to_string())
+}
+
+/// Clears all temporal tracks (call when stopping a scan or switching targets).
+pub fn reset_tracker() {
+    if let Ok(mut guard) = engine_lock().lock() {
+        guard.tracker.reset();
+    }
 }
 
 /// Returns whether the engine currently has a live ONNX session loaded.
@@ -81,10 +129,7 @@ pub fn init_model(model_path: &str) -> bool {
         #[cfg(not(feature = "ort-dynamic"))]
         let env = ort::init().build().map_err(|e| e.to_string())?;
 
-        let session = Session::builder(&env)
-            .map_err(|e| e.to_string())?
-            .commit_from_file(trimmed)
-            .map_err(|e| e.to_string())?;
+        let session = build_optimized_session(&env, Path::new(trimmed))?;
         Ok((env, session))
     })();
     match session_result {
@@ -168,7 +213,7 @@ pub fn detect_frame(
         return Vec::new();
     };
 
-    if guard.mode == EngineMode::Onnx || guard.mode == EngineMode::OnnxWithClip {
+    let raw_detections = if guard.mode == EngineMode::Onnx || guard.mode == EngineMode::OnnxWithClip {
         if let Some(onnx_state) = guard.onnx.as_mut() {
             match run_onnx_inference(
                 onnx_state,
@@ -180,19 +225,25 @@ pub fn detect_frame(
                 clean_query,
                 threshold,
             ) {
-                Ok(detections) => return detections,
+                Ok(detections) => detections,
                 Err(err) => {
                     eprintln!(
                         "[hawk_lock_core] ONNX inference error for '{}': {}. Returning empty.",
                         onnx_state.model_path, err
                     );
-                    return Vec::new();
+                    Vec::new()
                 }
             }
+        } else {
+            run_mock_detection(frame_bytes, width, height, clean_query, threshold)
         }
-    }
+    } else {
+        run_mock_detection(frame_bytes, width, height, clean_query, threshold)
+    };
 
-    run_mock_detection(frame_bytes, width, height, clean_query, threshold)
+    guard
+        .tracker
+        .update(clean_query, raw_detections, threshold)
 }
 
 fn run_onnx_inference(

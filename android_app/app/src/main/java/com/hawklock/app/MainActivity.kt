@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import uniffi.hawk_lock_core.initModel
 import uniffi.hawk_lock_core.isClipVerifierReady
+import uniffi.hawk_lock_core.resetTracker
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -189,9 +190,12 @@ private fun HawkLockScreen(
         }
     }
 
-    // Smoothly reset zoom & clear boxes whenever scanning stops.
+    // Smoothly reset zoom, clear boxes & tracker state whenever scanning stops.
     LaunchedEffect(state.isScanning) {
         if (!state.isScanning) {
+            if (state.nativeLibraryReady) {
+                runCatching { resetTracker() }
+            }
             val resetDecision = autoZoomController.reset()
             uiStateFlow.update {
                 it.copy(
@@ -199,6 +203,7 @@ private fun HawkLockScreen(
                     isLocked = false,
                     lockedLabel = null,
                     zoomRatio = resetDecision.targetZoomRatio,
+                    inferenceMs = 0L,
                 )
             }
         }
@@ -309,6 +314,7 @@ private fun CameraPreviewWithAnalyzer(
                             isLocked = decision.isLocked,
                             lockedLabel = decision.lockedDetection?.label,
                             zoomRatio = decision.targetZoomRatio,
+                            inferenceMs = result.inferenceMs,
                         )
                     }
                 }
@@ -385,6 +391,7 @@ private fun StatusBanner(
     state: ScannerUiState,
     modifier: Modifier = Modifier,
 ) {
+    val latencySuffix = if (state.isScanning && state.inferenceMs > 0L) "  |  ${state.inferenceMs}ms" else ""
     val (bgColor, message) = when {
         !state.hasCameraPermission ->
             Color(0xCC991B1B) to "Camera permission denied — tap Grant Permission to scan"
@@ -393,13 +400,13 @@ private fun StatusBanner(
         state.isInitializing ->
             Color(0xCC334155) to "Loading AI models..."
         !state.isModelLoaded ->
-            Color(0xCCB45309) to "No .onnx model found — Mock Mode active  |  Zoom %.2fx".format(state.zoomRatio)
+            Color(0xCCB45309) to "No .onnx model found — Mock Mode active  |  Zoom %.2fx$latencySuffix".format(state.zoomRatio)
         state.isLocked ->
-            Color(0xCC166534) to "LOCKED: ${state.lockedLabel.orEmpty()}  |  Zoom %.2fx".format(state.zoomRatio)
+            Color(0xCC166534) to "LOCKED: ${state.lockedLabel.orEmpty()}  |  Zoom %.2fx$latencySuffix".format(state.zoomRatio)
         state.isClipReady ->
-            Color(0xCC0F766E) to "ONNX + CLIP Ready  |  Zoom %.2fx".format(state.zoomRatio)
+            Color(0xCC0F766E) to "ONNX + CLIP Ready  |  Zoom %.2fx$latencySuffix".format(state.zoomRatio)
         else ->
-            Color(0xCC1E293B) to "ONNX Ready  |  Zoom %.2fx".format(state.zoomRatio)
+            Color(0xCC1E293B) to "ONNX Ready  |  Zoom %.2fx$latencySuffix".format(state.zoomRatio)
     }
 
     Surface(

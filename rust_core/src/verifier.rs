@@ -13,6 +13,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use tokenizers::Tokenizer;
 
+use crate::engine::build_optimized_session;
 use crate::preprocess::{detect_pixel_format, PixelFormat};
 use crate::Detection;
 
@@ -26,7 +27,7 @@ pub const CLIP_CONTEXT_LENGTH: usize = 77;
 const CLIP_EOT_TOKEN_ID: i64 = 49407;
 
 /// Maximum number of Stage 1 proposals verified per frame to keep mobile latency bounded.
-const CLIP_MAX_PROPOSALS: usize = 6;
+const CLIP_MAX_PROPOSALS: usize = 4;
 
 /// Logit temperature scaling for contrastive `(pos_sim - neg_sim)` scoring.
 const CONTRASTIVE_LOGIT_SCALE: f32 = 20.0;
@@ -70,7 +71,7 @@ impl ClipVerifier {
             }
         };
 
-        let image_session = match Session::builder(env).and_then(|mut b| b.commit_from_file(&img_path)) {
+        let image_session = match build_optimized_session(env, &img_path) {
             Ok(s) => s,
             Err(err) => {
                 eprintln!(
@@ -82,7 +83,7 @@ impl ClipVerifier {
             }
         };
 
-        let text_session = match Session::builder(env).and_then(|mut b| b.commit_from_file(&txt_path)) {
+        let text_session = match build_optimized_session(env, &txt_path) {
             Ok(s) => s,
             Err(err) => {
                 eprintln!(

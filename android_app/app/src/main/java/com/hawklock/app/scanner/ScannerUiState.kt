@@ -21,5 +21,6 @@ data class ScannerUiState(
     val isLocked: Boolean = false,
     val lockedLabel: String? = null,
     val zoomRatio: Float = 1.0f,
+    val inferenceMs: Long = 0L,
     val errorBanner: String? = null,
 )
